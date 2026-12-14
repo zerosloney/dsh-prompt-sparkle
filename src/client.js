@@ -1334,8 +1334,13 @@ function currentSessionId(ctx) {
   return undefined
 }
 
-/* ---- 宿主模型目录拉取（remote.session.modelCatalog，dsh >= 0.1.2-rc.1） ----
- * 访问必须走 ctx.get('remote.session')：remote.<ns> 是独立的 cordis 服务
+/* ---- 宿主模型目录拉取（dsh >= 0.1.2-rc.1）----
+ * 0.2.3-alpha.3 起目录迁到 models 命名空间：`remote.models.catalog()`
+ * （settings controller 的 models/catalog）取代
+ * `remote.session.modelCatalog()`；两者返回同一 RemoteResult 信封
+ * （{ ok: true, value: { groups } }），groups 形状不变。因此先试新命名
+ * 空间、缺失再回落到旧命名空间，覆盖 0.1.2-rc.1 ~ 0.3.x。
+ * 访问必须走 ctx.get('remote.<ns>')：remote.<ns> 是独立的 cordis 服务
  * （宿主 gateway 按 remote.<name> 键注册各命名空间，ctx.remote 对象上没有
  * session 属性），未 inject 声明时的直接属性访问会被 cordis 代理以
  * cannot get property "session" without inject 拒绝（v0.1.4 即踩此坑，
@@ -1346,11 +1351,17 @@ function currentSessionId(ctx) {
  * 内置 DeepSeek 默认组。
  */
 function fetchModelCatalog(ctx) {
-  var session = typeof ctx.get === 'function' ? ctx.get('remote.session') : undefined
-  if (session === null || session === undefined || typeof session.modelCatalog !== 'function') {
-    return Promise.resolve(null)
+  function attempt(namespace, method) {
+    var service = typeof ctx.get === 'function' ? ctx.get('remote.' + namespace) : undefined
+    if (service === null || service === undefined || typeof service[method] !== 'function') return null
+    try {
+      return Promise.resolve(service[method]())
+    } catch (error) { return Promise.resolve(null) }
   }
-  return session.modelCatalog().then(function (res) {
+  // models.catalog 优先（0.2.3-alpha.3+ 与 0.3.x）；旧宿主回落到 session.modelCatalog
+  var request = attempt('models', 'catalog') || attempt('session', 'modelCatalog')
+  if (request === null) return Promise.resolve(null)
+  return request.then(function (res) {
     if (res && res.ok === true && res.value && Array.isArray(res.value.groups) && res.value.groups.length > 0) {
       return res.value.groups
     }

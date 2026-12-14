@@ -179,6 +179,7 @@ export function encodeDraft(text: string): string {
 
 /** 解码命令参数里的 base64 草稿；非法或空白输入抛 SparkleError。 */
 export function decodeDraft(raw: string): string {
+  if (raw.trim().length === 0) throw new SparkleError("草稿为空，请先输入内容");
   const text = decodeBase64Strict(raw, "草稿");
   if (text.trim().length === 0) throw new SparkleError("草稿为空或编码无效");
   if (text.length > MAX_DRAFT_CHARS) throw new SparkleError("草稿过长，请缩短后重试");

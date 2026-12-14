@@ -181,10 +181,11 @@ test.after(async () => {
 // ---------- 环境核实 ----------
 
 test("环境版本核实：插件解析到 DSH_HARNESS_DIR 的包版本", () => {
-  // 支持 0.1.x（rc.7 / rc.8 / 0.1.1-rc.x）与 0.2.x（0.2.0-rc.x / 0.2.1-rc.x）
-  // 两条 harness 列车；两者在插件用到的 host seam 上源码级一致。
-  assert.match(resolvedVersions["dsh-commands"], /^0\.(1|2)\./, "dsh-commands 应为 0.1.x 或 0.2.x");
-  assert.match(resolvedVersions["dsh-llm"], /^0\.(1|2)\./, "dsh-llm 应为 0.1.x 或 0.2.x");
+  // 支持 0.1.x（rc.7 / rc.8 / 0.1.1-rc.x）、0.2.x（0.2.0-rc.x / 0.2.1-rc.x）
+  // 与 0.3.x（0.3.0-alpha.x ~ rc.x）三条 harness 列车；三者在插件用到的
+  // host seam 上源码级一致。
+  assert.match(resolvedVersions["dsh-commands"], /^0\.(1|2|3)\./, "dsh-commands 应为 0.1.x / 0.2.x / 0.3.x");
+  assert.match(resolvedVersions["dsh-llm"], /^0\.(1|2|3)\./, "dsh-llm 应为 0.1.x / 0.2.x / 0.3.x");
   assert.match(resolvedVersions.cordis, /^4\./, "cordis 应为 4.x");
   // 防止误用插件 devDependencies（0.2.1-rc.3）
   if (expectedFamily === "legacy-rc7") {
@@ -294,7 +295,10 @@ test("异常输入：流失败翻译为 error 结果", async () => {
       ? await runtime.execute(agent, line, new AbortController().signal)
       : await runtime.execute(agent, line, [], new AbortController().signal);
     assert.equal(execution.result.kind, "error");
-    assert.match(execution.result.text, /route down/);
+    // v0.1.10 起统一翻译流失败、不回显供应商原文（见 tests/sparkle.test.mjs
+    // "不向用户回显底层供应商错误细节"）：断言翻译后的提示且不泄漏原始故障串。
+    assert.match(execution.result.text, /模型服务暂时不可用/);
+    assert.doesNotMatch(execution.result.text, /route down/);
   } finally {
     llm.setScript(textScript("润色后的提示词"));
   }

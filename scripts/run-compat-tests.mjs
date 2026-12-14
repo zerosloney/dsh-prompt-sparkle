@@ -49,10 +49,17 @@ const ENVIRONMENTS = [
   // 只新增 whenDraftExists / appendDraft / More-menu 槽与 analytics 字段，
   // 插件依赖面（commands / llm / agent / typert 描述符 / composer setDraft）零变更。
   { key: "v02", version: "0.2.1-rc.3", family: "current", pins: ["@deepseek-ai/cordis@4.0.5"], harnessDir: join(COMPAT_ENV_ROOT, "harness-0.2.1-rc.3") },
+  // 0.3.x 列车：host seam 与 0.2.x 一致（commands.register / CommandInvocation /
+  // CommandResult、remote commands.execute 的 { commandId, result } 信封、
+  // llm.stream 的 GenerateOptions、BlockAssembler 均未变），唯一迁移点是模型
+  // 目录从 remote.session.modelCatalog() 改到 remote.models.catalog()
+  // （0.2.3-alpha.3 起，浏览器半边双命名空间自适应）。cordis 钉 4.2.0
+  // （0.3.x 列车解析结果）。
+  { key: "v03", version: "0.3.0-rc.2", family: "current", pins: ["@deepseek-ai/cordis@4.2.0"], harnessDir: join(COMPAT_ENV_ROOT, "harness-0.3.0-rc.2") },
 ].filter((env) => envFlag === "all" || envFlag === env.key);
 
 if (ENVIRONMENTS.length === 0) {
-  console.error(`未知 --env：${envFlag}（可选 rc7 | current | v02 | all）`);
+  console.error(`未知 --env：${envFlag}（可选 rc7 | current | v02 | v03 | all）`);
   process.exit(2);
 }
 

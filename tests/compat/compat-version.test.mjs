@@ -72,12 +72,20 @@ test("familyOf：0.2.x 全线归类 current（host seam 与 0.1.x 源码级一�
   assert.equal(familyOf("0.2.9"), "current");
 });
 
+test("familyOf：0.3.x 全线归类 current（host seam 与 0.2.x 一致，仅模型目录换命名空间）", () => {
+  assert.equal(familyOf("0.3.0-alpha.1"), "current");
+  assert.equal(familyOf("0.3.0-rc.1"), "current");
+  assert.equal(familyOf("0.3.0-rc.2"), "current");
+  assert.equal(familyOf("0.3.0"), "current");
+  assert.equal(familyOf("0.3.9"), "current");
+});
+
 test("familyOf：未知/空版本归类 unknown", () => {
   assert.equal(familyOf(""), "unknown");
   assert.equal(familyOf("0.0.1-rc.1"), "unknown");
   assert.equal(familyOf("0.1.0-rc.6"), "unknown");
-  assert.equal(familyOf("0.3.0-rc.1"), "unknown");
-  assert.equal(familyOf("0.3.0"), "unknown");
+  assert.equal(familyOf("0.4.0-rc.1"), "unknown");
+  assert.equal(familyOf("0.4.0"), "unknown");
   assert.equal(familyOf("1.0.0"), "unknown");
 });
 
@@ -86,12 +94,12 @@ test("familyOf：未知/空版本归类 unknown", () => {
 test("detectHarnessVersion：在当前开发环境解析到 dsh 包版本", () => {
   const info = detectHarnessVersion();
   assert.equal(typeof info.family, "string");
-  // 插件 devDependencies 安装的是 0.2.1-rc.3 系列
-  assert.equal(info.packages.commands, "0.2.1-rc.3");
-  assert.equal(info.packages.llm, "0.2.1-rc.3");
-  assert.equal(info.packages.agent, "0.2.1-rc.3");
+  // 插件 devDependencies 安装的是 0.3.0-rc.2 系列
+  assert.equal(info.packages.commands, "0.3.0-rc.2");
+  assert.equal(info.packages.llm, "0.3.0-rc.2");
+  assert.equal(info.packages.agent, "0.3.0-rc.2");
   assert.equal(info.family, "current");
-  assert.equal(info.packages.cordis, "4.0.5");
+  assert.equal(info.packages.cordis, "4.2.0");
 });
 
 test("resolvePackageVersion：不存在的包返回空字符串（不抛错）", () => {
@@ -102,5 +110,5 @@ test("describeHarness：输出人类可读摘要", () => {
   const info = detectHarnessVersion();
   const text = describeHarness(info);
   assert.match(text, /family=current/);
-  assert.match(text, /commands@0\.2\.1-rc\.3/);
+  assert.match(text, /commands@0\.3\.0-rc\.2/);
 });
