@@ -36,6 +36,13 @@ export declare const SPARKLE_MAX_TOKENS = 1024;
 /** 单次润色的端到端超时（毫秒）。 */
 export declare const SPARKLE_TIMEOUT_MS = 15000;
 export declare const COMMAND_NAME = "sparkle";
+/** 后续建议命令名：读取当前会话最近对话，生成一句可接着发送的建议。 */
+export declare const SUGGEST_COMMAND_NAME = "sparkle-suggest";
+/** 后续建议的输出 token 上限与最大字数。 */
+export declare const SUGGEST_MAX_TOKENS = 96;
+export declare const SUGGEST_MAX_CHARS = 160;
+/** 后续建议的系统提示词：只输出一句用户口吻、可直接发送的话。 */
+export declare const SUGGEST_SYSTEM_PROMPT: string;
 export interface FastModelConfig {
     provider?: string;
     model?: string;
@@ -83,8 +90,24 @@ export declare function runSparkle(llm: Pick<LlmRuntime, "stream">, provider: st
     temperature?: number;
     maxTokens?: number;
 }): Promise<string>;
+/**
+ * 读取当前 agent 会话的最近对话，拼成给建议生成器的上下文。
+ * 兼容不同版本的 Session 读取面：优先 deriveMessages()，退回 messages 数组。
+ * 只保留 user / assistant 文本轮次，最多取最后 4 条并限制总长度。
+ */
+export declare function extractSuggestContext(agent: Agent): string;
+/**
+ * 把模型输出整理成一句可直接填入输入框的建议：
+ * 取第一行有效文本，去掉列表符、常见标签、包裹引号，合并空白并限制长度。
+ */
+export declare function normalizeSuggestion(raw: string): string;
 /** 命令处理：解码草稿、风格与客户端选项 → 会话/极速路由 → 独立润色流 → 结果原路返回。 */
 export declare function handleSparkleCommand(agent: Agent, rawInput: string, llm: Pick<LlmRuntime, "stream">, signal: AbortSignal, config?: Config): Promise<CommandResult>;
+/**
+ * `/sparkle-suggest` 命令处理：读取会话最近对话 → 选择极速/当前路由 →
+ * 独立生成一句后续建议并整理为单行文本。不写入模型上下文（recordInput: false）。
+ */
+export declare function handleSuggestCommand(agent: Agent, llm: Pick<LlmRuntime, "stream">, signal: AbortSignal, config?: Config): Promise<CommandResult>;
 export default class PromptSparkleService extends Service {
     config: Config;
     static inject: string[];

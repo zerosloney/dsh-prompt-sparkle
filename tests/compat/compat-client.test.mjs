@@ -48,7 +48,7 @@ assert.ok(Array.isArray(bundleExports.inject), "工厂应导出 inject");
 
 const wire = global.window.__sparkleTest;
 assert.ok(wire, "测试钩子应暴露 __sparkleTest");
-const { getExecuteModeSync, probeExecuteMode, sparkleRequest, fetchModelCatalog, currentSessionId, resetExecuteModeCache, tryOfficialSetDraft } = wire;
+const { getExecuteModeSync, probeExecuteMode, sparkleRequest, fetchModelCatalog, currentSessionId, resetExecuteModeCache, tryOfficialSetDraft, normalizeConfig } = wire;
 
 // ---------- 忠实复刻 dsh 客户端代理的 execute ----------
 // 参照 dsh-0.1.0-rc.7 / 0.1.1-rc.2 packages/api/gateway/src/client/index.ts#invoke：
@@ -522,4 +522,12 @@ test("写回：宿主缺 setDraft 方法（早期 current 形态）返回 false"
 test("写回：宿主无 ctx.get API（非 cordis ctx）返回 false 不抛错", () => {
   assert.equal(tryOfficialSetDraft({}, SESSION, "x"), false);
   assert.equal(tryOfficialSetDraft(null, SESSION, "x"), false);
+});
+
+test("偏好设置：后续建议默认开启，显式关闭后保持关闭，旧配置缺省字段按开启迁移", () => {
+  assert.equal(normalizeConfig(undefined).followupSuggestion, true);
+  assert.equal(normalizeConfig({}).followupSuggestion, true);
+  assert.equal(normalizeConfig({ defaultStyle: "structured" }).followupSuggestion, true);
+  assert.equal(normalizeConfig({ followupSuggestion: false }).followupSuggestion, false);
+  assert.equal(normalizeConfig({ followupSuggestion: true }).followupSuggestion, true);
 });

@@ -12,6 +12,13 @@ import {
   SparkleError,
   SPARKLE_SYSTEM_PROMPT,
   SPARKLE_MAX_TOKENS,
+  SUGGEST_SYSTEM_PROMPT,
+  SUGGEST_MAX_TOKENS,
+  SUGGEST_MAX_CHARS,
+  SUGGEST_COMMAND_NAME,
+  extractSuggestContext,
+  normalizeSuggestion,
+  handleSuggestCommand,
 } from "../lib/index.js";
 
 // ---------- 测试替身 ----------
@@ -256,5 +263,126 @@ test("handleSparkleCommand：取消信号透传而非翻译", async () => {
   };
   await assert.rejects(
     () => handleSparkleCommand(AGENT, encodeDraft("draft"), llm, controller.signal),
+  );
+});
+
+// ---------- 后续建议（/sparkle-suggest） ----------
+
+const CONVERSATION = [
+  { role: "system", content: [{ type: "text", text: "sys" }] },
+  { role: "user", content: [{ type: "text", text: "帮我写一个排序函数" }] },
+  { role: "assistant", content: [{ type: "text", text: "这是快速排序的实现：\nfunction sort() {}" }] },
+  { role: "tool", content: [{ type: "text", text: "tool output" }] },
+];
+
+function agentWithMessages(messages) {
+  return { options: AGENT.options, session: { deriveMessages: () => messages } };
+}
+
+test("后续建议命令名是小写合法的 sparkle-suggest", () => {
+  assert.equal(SUGGEST_COMMAND_NAME, "sparkle-suggest");
+  assert.match(SUGGEST_COMMAND_NAME, /^[a-z][a-z0-9_-]*$/);
+});
+
+test("extractSuggestContext：只保留 user/assistant 文本并带角色前缀", () => {
+  const context = extractSuggestContext(agentWithMessages(CONVERSATION));
+  assert.match(context, /^User: 帮我写一个排序函数/);
+  assert.match(context, /Assistant: 这是快速排序的实现/);
+  assert.doesNotMatch(context, /sys|tool output/);
+});
+
+test("extractSuggestContext：跳过非文本块，最多取最近 4 条并截断长度", () => {
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "最早的问题" }] },
+    { role: "assistant", content: [{ type: "tool-call", name: "x" }] },
+    { role: "user", content: [{ type: "text", text: "第二轮" }] },
+    { role: "assistant", content: [{ type: "text", text: "第二轮回答" }] },
+    { role: "user", content: [{ type: "text", text: "第三轮" }] },
+    { role: "assistant", content: [{ type: "text", text: "y".repeat(9000) }] },
+  ];
+  const context = extractSuggestContext(agentWithMessages(messages));
+  assert.ok(context.length <= 6000, `context length ${context.length}`);
+  assert.ok(!context.includes("最早的问题"));
+  assert.ok(!context.includes("第二轮回答"));
+  assert.ok(context.endsWith("y".repeat(10)));
+
+  // 兼容兜底：session 只暴露 messages 数组
+  assert.equal(extractSuggestContext({ session: { messages: CONVERSATION } }), extractSuggestContext(agentWithMessages(CONVERSATION)));
+  assert.equal(extractSuggestContext({ session: {} }), "");
+  assert.equal(extractSuggestContext({ session: { deriveMessages: () => { throw new Error("boom"); } } }), "");
+});
+
+test("normalizeSuggestion：提取单行、去标签/列表符/包裹引号并限长", () => {
+  assert.equal(normalizeSuggestion('“能再解释一下快排的最坏情况吗？”'), "能再解释一下快排的最坏情况吗？");
+  assert.equal(normalizeSuggestion('Suggestion: 继续优化一下时间复杂度\n第二行解释'), "继续优化一下时间复杂度");
+  assert.equal(normalizeSuggestion('建议：\n- 可以补充一个边界用例'), "可以补充一个边界用例");
+  assert.equal(normalizeSuggestion('  "Next, add unit tests."  '), "Next, add unit tests.");
+  assert.equal(normalizeSuggestion("```\n给出完整示例\n```"), "给出完整示例");
+  assert.equal(normalizeSuggestion("   \n\n"), "");
+  const long = normalizeSuggestion("长".repeat(SUGGEST_MAX_CHARS + 20));
+  assert.equal(long.length, SUGGEST_MAX_CHARS + 1);
+  assert.ok(long.endsWith("…"));
+});
+
+test("handleSuggestCommand：成功路径返回整理后的建议，使用独立 one-shot 请求", async () => {
+  const llm = fakeLlm(textScript('"接下来可以加上边界情况的测试吗？"'));
+  const result = await handleSuggestCommand(agentWithMessages(CONVERSATION), llm, SIGNAL);
+  assert.deepEqual(result, { kind: "success", text: "接下来可以加上边界情况的测试吗？" });
+  assert.equal(llm.requests.length, 1);
+  const request = llm.requests[0];
+  assert.equal(request.provider, "current-route");
+  assert.equal(request.model, "current-model");
+  assert.equal(request.system, SUGGEST_SYSTEM_PROMPT);
+  assert.equal(request.maxTokens, SUGGEST_MAX_TOKENS);
+  assert.equal(request.messages.length, 1);
+  assert.equal(request.messages[0].role, "user");
+  assert.match(request.messages[0].content[0].text, /帮我写一个排序函数/);
+  assert.equal(request.messages[0].source, undefined);
+});
+
+test("handleSuggestCommand：无对话内容/无模型路由/流失败返回 error，不泄漏底层细节", async () => {
+  const llm = fakeLlm(textScript("x"));
+  const empty = await handleSuggestCommand(agentWithMessages([]), llm, SIGNAL);
+  assert.equal(empty.kind, "error");
+  assert.equal(llm.requests.length, 0);
+
+  const noRoute = await handleSuggestCommand(
+    { options: {}, session: { deriveMessages: () => CONVERSATION } },
+    llm,
+    SIGNAL,
+  );
+  assert.equal(noRoute.kind, "error");
+  assert.match(noRoute.text, /没有选定的模型路由/);
+  assert.equal(llm.requests.length, 0);
+
+  const failing = {
+    stream: async function* () {
+      yield { type: "finish", reason: { kind: "error", failure: { message: "provider secret" } } };
+    },
+  };
+  const failed = await handleSuggestCommand(agentWithMessages(CONVERSATION), failing, SIGNAL);
+  assert.equal(failed.kind, "error");
+  assert.equal(failed.text, "生成建议失败，请稍后重试");
+  assert.doesNotMatch(failed.text, /provider secret/);
+});
+
+test("handleSuggestCommand：支持极速模型路由，取消信号透传", async () => {
+  const llm = fakeLlm(textScript("下一步做什么？"));
+  await handleSuggestCommand(agentWithMessages(CONVERSATION), llm, SIGNAL, {
+    fastModel: { provider: "fast-provider", model: "fast-model" },
+  });
+  assert.equal(llm.requests[0].provider, "fast-provider");
+  assert.equal(llm.requests[0].model, "fast-model");
+
+  const controller = new AbortController();
+  controller.abort();
+  const aborted = {
+    stream: async function* (options) {
+      if (options.signal.aborted) throw options.signal.reason;
+      yield* textScript("x");
+    },
+  };
+  await assert.rejects(
+    () => handleSuggestCommand(agentWithMessages(CONVERSATION), aborted, controller.signal),
   );
 });

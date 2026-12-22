@@ -70,6 +70,24 @@ export const SPARKLE_TIMEOUT_MS = 15_000;
 
 export const COMMAND_NAME = "sparkle";
 
+/** 后续建议命令名：读取当前会话最近对话，生成一句可接着发送的建议。 */
+export const SUGGEST_COMMAND_NAME = "sparkle-suggest";
+
+/** 后续建议的输出 token 上限与最大字数。 */
+export const SUGGEST_MAX_TOKENS = 96;
+export const SUGGEST_MAX_CHARS = 160;
+
+/** 发送给模型的最近对话上下文上限（字符）。 */
+const SUGGEST_CONTEXT_MAX_CHARS = 6000;
+
+/** 后续建议的系统提示词：只输出一句用户口吻、可直接发送的话。 */
+export const SUGGEST_SYSTEM_PROMPT = [
+  "You read the latest conversation between a user and an assistant and suggest ONE short message the user could naturally send next.",
+  "Write it from the user's point of view, in the same language the user used, as a ready-to-send follow-up (a follow-up question, a request for more detail, or the next step).",
+  "Base it on the assistant's last reply. Do not repeat a question already answered, do not greet, and do not explain your choice.",
+  "Output only that one sentence in plain text, without quotes, markdown, code fences, bullet points, or labels.",
+].join("\n");
+
 export interface FastModelConfig {
   provider?: string;
   model?: string;
@@ -263,6 +281,105 @@ export async function runSparkle(
   return text;
 }
 
+type LooseRecord = Record<string, unknown>;
+
+/** 从一轮消息的 content 中取出纯文本块（忽略图片、工具调用等非文本块）。 */
+function textOfMessageContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts: string[] = [];
+  for (const block of content) {
+    if (block === null || typeof block !== "object") continue;
+    const record = block as LooseRecord;
+    if (record.type === "text" && typeof record.text === "string") parts.push(record.text);
+  }
+  return parts.join("\n");
+}
+
+/**
+ * 读取当前 agent 会话的最近对话，拼成给建议生成器的上下文。
+ * 兼容不同版本的 Session 读取面：优先 deriveMessages()，退回 messages 数组。
+ * 只保留 user / assistant 文本轮次，最多取最后 4 条并限制总长度。
+ */
+export function extractSuggestContext(agent: Agent): string {
+  try {
+    const session = (agent as unknown as { session?: LooseRecord }).session;
+    if (session === null || session === undefined) return "";
+    let messages: unknown;
+    if (typeof session.deriveMessages === "function") {
+      messages = (session.deriveMessages as () => unknown).call(session);
+    } else if (Array.isArray(session.messages)) {
+      messages = session.messages;
+    }
+    if (!Array.isArray(messages)) return "";
+    const turns: string[] = [];
+    for (const message of messages) {
+      if (message === null || typeof message !== "object") continue;
+      const record = message as LooseRecord;
+      if (record.role !== "user" && record.role !== "assistant") continue;
+      const text = textOfMessageContent(record.content).trim();
+      if (text.length === 0) continue;
+      turns.push((record.role === "user" ? "User: " : "Assistant: ") + text);
+    }
+    if (turns.length === 0) return "";
+    const context = turns.slice(-4).join("\n\n");
+    return context.length > SUGGEST_CONTEXT_MAX_CHARS
+      ? context.slice(context.length - SUGGEST_CONTEXT_MAX_CHARS)
+      : context;
+  } catch {
+    return "";
+  }
+}
+
+/** 去掉成对包裹的引号或书名式引号。 */
+function stripWrappingQuotes(text: string): string {
+  const pairs: ReadonlyArray<readonly [string, string]> = [
+    ['"', '"'],
+    ["'", "'"],
+    ["`", "`"],
+    ["“", "”"],
+    ["‘", "’"],
+    ["「", "」"],
+    ["『", "』"],
+  ];
+  for (const [open, close] of pairs) {
+    if (text.length >= 2 && text.startsWith(open) && text.endsWith(close)) {
+      return text.slice(open.length, text.length - close.length).trim();
+    }
+  }
+  return text;
+}
+
+/**
+ * 把模型输出整理成一句可直接填入输入框的建议：
+ * 取第一行有效文本，去掉列表符、常见标签、包裹引号，合并空白并限制长度。
+ */
+export function normalizeSuggestion(raw: string): string {
+  const withoutFences = raw
+    .replace(/\r\n?/g, "\n")
+    .replace(/^\s*```[^\n]*\n?/, "")
+    .replace(/\n?```\s*$/, "")
+    .trim();
+  let line = "";
+  for (const candidate of withoutFences.split("\n")) {
+    let next = candidate.trim();
+    if (next.length === 0 || next.startsWith("```")) continue;
+    next = next.replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "");
+    next = next
+      .replace(/^(?:建议(?:回复|发送)?|下一句(?:建议)?|follow[- ]?up suggestion|suggestion)\s*[:：]\s*/i, "")
+      .trim();
+    if (next.length === 0) continue;
+    line = next;
+    break;
+  }
+  if (line.length === 0) return "";
+  line = stripWrappingQuotes(line).replace(/\s+/g, " ").trim();
+  if (line.length > SUGGEST_MAX_CHARS) {
+    line = line.slice(0, SUGGEST_MAX_CHARS).trimEnd() + "…";
+  }
+  return line;
+}
+
 /** 命令处理：解码草稿、风格与客户端选项 → 会话/极速路由 → 独立润色流 → 结果原路返回。 */
 export async function handleSparkleCommand(
   agent: Agent,
@@ -315,6 +432,51 @@ export async function handleSparkleCommand(
   }
 }
 
+/**
+ * `/sparkle-suggest` 命令处理：读取会话最近对话 → 选择极速/当前路由 →
+ * 独立生成一句后续建议并整理为单行文本。不写入模型上下文（recordInput: false）。
+ */
+export async function handleSuggestCommand(
+  agent: Agent,
+  llm: Pick<LlmRuntime, "stream">,
+  signal: AbortSignal,
+  config: Config = {},
+): Promise<CommandResult> {
+  try {
+    const context = extractSuggestContext(agent);
+    if (context.trim().length === 0) return { kind: "error", text: "暂无可参考的对话内容" };
+    let provider: string;
+    let model: string;
+    const fast = config.fastModel;
+    if (fast?.provider && fast.provider.trim() !== "" && fast?.model && fast.model.trim() !== "") {
+      provider = fast.provider.trim();
+      model = fast.model.trim();
+    } else {
+      const routed = routeOf(agent);
+      provider = routed.provider;
+      model = routed.model;
+    }
+    const timeout = config.timeoutMs ?? SPARKLE_TIMEOUT_MS;
+    const withDeadline = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    const raw = await runSparkle(llm, provider, model, context, withDeadline, {
+      system: SUGGEST_SYSTEM_PROMPT,
+      temperature: 0.5,
+      maxTokens: SUGGEST_MAX_TOKENS,
+    });
+    const suggestion = normalizeSuggestion(raw);
+    if (suggestion.length === 0) return { kind: "error", text: "模型没有输出可用的建议" };
+    return { kind: "success", text: suggestion };
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return {
+      kind: "error",
+      text: error instanceof SparkleError && error.message.includes("模型路由")
+        ? error.message
+        : "生成建议失败，请稍后重试",
+    };
+  }
+}
+
 export default class PromptSparkleService extends Service {
   static inject = ["commands", "llm"];
   static Config = Config;
@@ -341,6 +503,18 @@ export default class PromptSparkleService extends Service {
             handleSparkleCommand(invocation.agent, invocation.rawInput, ctx.llm, invocation.signal, this.config),
         }),
       "prompt-sparkle: /sparkle command",
+    );
+
+    ctx.effect(
+      () =>
+        ctx.commands.register({
+          name: SUGGEST_COMMAND_NAME,
+          description: "为当前对话生成一句可接着发送的后续建议（仅返回文本，不进入模型上下文）",
+          recordInput: false,
+          handler: (invocation) =>
+            handleSuggestCommand(invocation.agent, ctx.llm, invocation.signal, this.config),
+        }),
+      "prompt-sparkle: /sparkle-suggest command",
     );
   }
 }
