@@ -148,12 +148,15 @@ var CSS_TEXT = [
   '[data-dsh-prompt-sparkle-modal][data-theme="dark"] .dsh-sparkle-diff-col-title{color:rgba(255,255,255,.65);}',
   '[data-dsh-prompt-sparkle-modal][data-theme="dark"] .dsh-sparkle-diff-content.original{color:rgba(255,255,255,.8);background:rgba(255,100,100,.04);border:1px solid rgba(255,100,100,.2);}',
   '[data-dsh-prompt-sparkle-modal][data-theme="dark"] .dsh-sparkle-diff-content.polished{color:#a3e635;background:rgba(163,230,53,.04);border:1px solid rgba(163,230,53,.25);}',
-  /* 回复结束后的后续建议条（挂在 composer 卡片内、编辑区上方） */
-  '[data-dsh-prompt-sparkle-suggestion]{display:flex;align-items:center;gap:8px;margin:0 12px;padding:6px 8px 6px 10px;border-radius:8px;background:rgba(128,128,128,.08);border:1px solid rgba(128,128,128,.18);font:12.5px/1.45 ' + FONT_SYSTEM + ';color:inherit;box-sizing:border-box;max-width:100%;}',
-  '[data-dsh-prompt-sparkle-suggestion-label]{flex:none;font-size:12px;opacity:.65;white-space:nowrap;}',
-  '[data-dsh-prompt-sparkle-suggestion-text]{flex:1;min-width:0;font-size:13px;line-height:1.45;word-break:break-word;}',
-  '[data-dsh-prompt-sparkle-suggestion-accept]{flex:none;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;border-radius:6px;padding:2px 8px;font:inherit;font-size:12px;line-height:1.5;cursor:pointer;white-space:nowrap;transition:background-color .15s ease;}',
-  '[data-dsh-prompt-sparkle-suggestion-accept]:hover{background:rgba(128,128,128,.16);}',
+  /* 回复结束后的后续建议：直接作为输入区里的幽灵文本显示（与宿主 placeholder
+   * 同一位置与行高），句末内联“Tab 填入”按钮。 */
+  '[data-dsh-prompt-sparkle-suggestion]{position:absolute;inset:4px 8px auto 14px;display:flex;align-items:flex-start;gap:8px;pointer-events:none;font:inherit;line-height:inherit;color:var(--dsw-alias-label-tertiary,#8a9099);z-index:1;}',
+  '[data-dsh-prompt-sparkle-suggesting] > [data-composer-placeholder]{visibility:hidden;}',
+  '[data-dsh-prompt-sparkle-suggestion-text]{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;user-select:none;}',
+  '[data-dsh-prompt-sparkle-suggestion-accept]{pointer-events:auto;flex:none;border:1px solid rgba(128,128,128,.28);background:transparent;color:inherit;border-radius:6px;padding:0 6px;height:22px;margin-top:1px;font:inherit;font-size:12px;line-height:20px;cursor:pointer;white-space:nowrap;transition:background-color .15s ease,border-color .15s ease;}',
+  '[data-dsh-prompt-sparkle-suggestion-accept]:hover{background:rgba(128,128,128,.12);border-color:rgba(128,128,128,.45);}',
+  /* 旧版 textarea 输入面没有 .grow 定位容器，退回卡片内的紧凑条。 */
+  '[data-dsh-prompt-sparkle-suggestion][data-dsh-prompt-sparkle-suggestion-bar]{position:static;align-items:center;margin:0 12px;padding:6px 8px 6px 10px;border-radius:8px;background:rgba(128,128,128,.08);border:1px solid rgba(128,128,128,.18);font:12.5px/1.45 ' + FONT_SYSTEM + ';color:inherit;pointer-events:auto;}',
 ].join('\n')
 
 var WAND_SVG = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/><path d="M20 3v4"/><path d="M22 5h-4"/><path d="M4 17v2"/><path d="M5 18H3"/></svg>'
@@ -1152,6 +1155,7 @@ function apply(ctx) {
    * Tab / → / Enter（或点击“Tab 填入”）把建议写回草稿，不自动发送。 */
   var suggestion = null
   var suggestionEl = null
+  var suggestionHost = null
   var suggestionGeneration = 0
   var watchedSessionId = null
   var watchedRunning = null
@@ -1167,6 +1171,10 @@ function apply(ctx) {
     if (suggestionEl !== null) {
       suggestionEl.remove()
       suggestionEl = null
+    }
+    if (suggestionHost !== null) {
+      suggestionHost.removeAttribute('data-dsh-prompt-sparkle-suggesting')
+      suggestionHost = null
     }
   }
 
@@ -1184,14 +1192,16 @@ function apply(ctx) {
     hideSuggestionEl()
     var card = findComposer()
     if (card === null) return false
+    var state = draftState()
+    var input = state.el
+    var grow = input !== null && input !== undefined && input.tagName !== 'TEXTAREA' ? input.parentElement : null
+    var ghost = grow !== null && grow !== undefined && grow !== card && typeof grow.appendChild === 'function'
     var el = document.createElement('div')
     el.dataset.dshPromptSparkleSuggestion = ''
-    var label = document.createElement('span')
-    label.dataset.dshPromptSparkleSuggestionLabel = ''
-    label.textContent = '✨ 接着问'
     var textEl = document.createElement('span')
     textEl.dataset.dshPromptSparkleSuggestionText = ''
     textEl.textContent = text
+    textEl.title = text
     var accept = document.createElement('button')
     accept.type = 'button'
     accept.dataset.dshPromptSparkleSuggestionAccept = ''
@@ -1202,12 +1212,18 @@ function apply(ctx) {
       e.stopPropagation()
       acceptSuggestion()
     })
-    el.appendChild(label)
     el.appendChild(textEl)
     el.appendChild(accept)
-    var anchor = card.querySelector('[data-input-scroll]')
-    if (anchor !== null && anchor.parentElement === card) card.insertBefore(el, anchor)
-    else card.insertBefore(el, card.firstChild)
+    if (ghost) {
+      grow.appendChild(el)
+      grow.setAttribute('data-dsh-prompt-sparkle-suggesting', '')
+      suggestionHost = grow
+    } else {
+      el.dataset.dshPromptSparkleSuggestionBar = ''
+      var anchor = card.querySelector('[data-input-scroll]')
+      if (anchor !== null && anchor.parentElement === card) card.insertBefore(el, anchor)
+      else card.insertBefore(el, card.firstChild)
+    }
     suggestionEl = el
     return true
   }
