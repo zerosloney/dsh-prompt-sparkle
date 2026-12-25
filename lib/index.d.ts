@@ -38,8 +38,12 @@ export declare const SPARKLE_TIMEOUT_MS = 15000;
 export declare const COMMAND_NAME = "sparkle";
 /** 后续建议命令名：读取当前会话最近对话，生成一句可接着发送的建议。 */
 export declare const SUGGEST_COMMAND_NAME = "sparkle-suggest";
-/** 后续建议的输出 token 上限与最大字数。 */
-export declare const SUGGEST_MAX_TOKENS = 96;
+/**
+ * 后续建议的输出 token 上限与最大字数。
+ * 推理模型会把思考计入输出预算：实测 96 时思考阶段即耗尽预算（finish=length、
+ * 正文为空），因此给到 1024；按实际用量计费，上限只防跑飞。
+ */
+export declare const SUGGEST_MAX_TOKENS = 1024;
 export declare const SUGGEST_MAX_CHARS = 160;
 /** 后续建议的系统提示词：只输出一句用户口吻、可直接发送的话。 */
 export declare const SUGGEST_SYSTEM_PROMPT: string;

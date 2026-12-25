@@ -362,8 +362,31 @@ test("handleSuggestCommand：无对话内容/无模型路由/流失败返回 err
   };
   const failed = await handleSuggestCommand(agentWithMessages(CONVERSATION), failing, SIGNAL);
   assert.equal(failed.kind, "error");
-  assert.equal(failed.text, "生成建议失败，请稍后重试");
+  assert.equal(failed.text, "模型服务暂时不可用，请稍后重试");
   assert.doesNotMatch(failed.text, /provider secret/);
+
+  const truncated = fakeLlm([
+    { type: "block-start", index: 0, blockType: "text" },
+    { type: "text-delta", index: 0, text: "半句" },
+    { type: "finish", reason: { kind: "max-tokens" } },
+  ]);
+  const cut = await handleSuggestCommand(agentWithMessages(CONVERSATION), truncated, SIGNAL);
+  assert.equal(cut.kind, "error");
+  assert.equal(cut.text, "建议输出超过 token 上限，请稍后重试");
+
+  const throwing = {
+    stream: async function* () {
+      throw new Error("socket hang up: provider secret");
+    },
+  };
+  const crashed = await handleSuggestCommand(agentWithMessages(CONVERSATION), throwing, SIGNAL);
+  assert.equal(crashed.kind, "error");
+  assert.equal(crashed.text, "生成建议失败，请稍后重试");
+  assert.doesNotMatch(crashed.text, /provider secret/);
+});
+
+test("handleSuggestCommand：输出预算留足推理模型的思考开销", () => {
+  assert.ok(SUGGEST_MAX_TOKENS >= 1024, `SUGGEST_MAX_TOKENS=${SUGGEST_MAX_TOKENS}`);
 });
 
 test("handleSuggestCommand：支持极速模型路由，取消信号透传", async () => {
